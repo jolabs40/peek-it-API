@@ -18,6 +18,7 @@
   - [Display a Notification](#display-a-notification)
   - [Delivery Response](#delivery-response)
   - [Close a Notification](#close-a-notification)
+  - [Live-updating a notification](#live-updating-a-notification)
   - [Save as Template](#save-as-template)
   - [Display from Template](#display-from-template)
   - [Parameter Substitution](#parameter-substitution)
@@ -198,7 +199,8 @@ The main event. This endpoint is where the magic happens — send a JSON payload
 | `animationIn` | string | `"fade"` | Entry animation (see [Animations](#4-animations-inout)) |
 | `animationOut` | string | `"fade"` | Exit animation |
 | `priority` | string | `"normal"` | `normal` or `urgent`. `urgent` **bypasses DND** (see [Delivery Response](#delivery-response)) |
-| `notification_id` | string | *null* | Optional id, remembered on `DISPLAY`; lets a later `CLOSE` target this exact notification |
+| `notification_id` | string | *null* | Optional id, remembered on `DISPLAY`; lets a later `CLOSE` target this exact notification, and keys [`update_in_place`](#live-updating-a-notification) |
+| `update_in_place` | boolean | `false` | With a `notification_id`: refresh that notification instead of rebuilding the whole overlay stack (see [Live-updating a notification](#live-updating-a-notification)) |
 | `sound` | string | *null* | Sound filename (e.g. `"01_notify.wav"`). `"none"` = silent |
 | `soundVolume` | float | `1.0` | Volume 0.0 to 1.0 |
 | `tts` | string | *null* | Text to speak aloud (see [TTS](#6-text-to-speech-tts)) |
@@ -259,6 +261,32 @@ curl -X POST http://TV:8081/api/notify \
 ```
 
 A `CLOSE` **without** a `notification_id` clears the whole stack (the legacy behaviour). A `CLOSE` *with* a `notification_id` removes only the matching entry and leaves the rest untouched.
+
+### Live-updating a notification
+
+A plain `DISPLAY` **tears down the whole overlay stack and rebuilds it**. That is fine for one-shot alerts, but wrong for anything that refreshes on a timer — a countdown, a download percentage, a VPN's data counter, a sensor readout. Sent every few seconds, each refresh makes the overlay blink: it goes dark, replays its entry animation, and plays its sound again.
+
+Pair `notification_id` with `update_in_place` to refresh it in place instead:
+
+```bash
+curl -X POST http://TV:8081/api/notify \
+  -H "X-API-Key: KEY" \
+  -d '{"action":"DISPLAY","notification_id":"kitchen-timer","update_in_place":true,
+       "animationIn":"none","animationOut":"none","sound":"none",
+       "elements":[{"type":"text","content":"04:32","style":{"left":70,"top":80,"width":25,"height":8}}]}'
+```
+
+peek-it builds the new window **on top of** the old one and only removes the old one once the new one has drawn its first frame — no empty frame, no flicker. The rest of the stack is left untouched (unlike a plain `DISPLAY`), and the display timer restarts from the new `duration`.
+
+Rules and good practice:
+
+- **`notification_id` is required.** Without it, `update_in_place` is ignored and the payload renders as a normal `DISPLAY`.
+- **If no notification carries that id** (first send, or the previous one already expired), the payload is simply stacked — so send your first `DISPLAY` without `update_in_place`, then mark the refreshes.
+- **Silence the refreshes** (`"sound":"none"`, no `tts`) and set `"animationIn":"none"`: only the first appearance should alert the user. peek-it forces `animationIn:none` on a replacement anyway.
+- **Keep image URLs stable** across refreshes. peek-it loads images through Glide, which caches by URL: a URL that changes every time forces a reload, and the image flickers even though the window does not.
+- A refresh that is not interactive (no focusable element) is rendered in a non-focusable window, so it never steals the D-pad from the app underneath.
+
+This is what powers the [Bambu Lab print card](#20-bambu-lab-integration-lan-or-cloud) and the ongoing phone notifications relayed by peek-it-send.
 
 ### Save as Template
 
@@ -1748,6 +1776,7 @@ adb shell cmd notification allow_listener net.jolabs40.peekit/net.jolabs40.peeki
   | `template_write` | HA-driven custom-template writing is available: [`POST /api/templates`](#write-a-custom-template), [`GET`/`DELETE /api/templates/{id}`](#write-a-custom-template), and [`save_as`](#save-as-template) on `/api/notify`. |
   | `bambu_lan` | [Bambu Lab print tracking](#20-bambu-lab-integration-lan-or-cloud) over the printer's local MQTT broker. |
   | `bambu_cloud` | [Bambu Cloud mode](#cloud-mode-bambu-account): account sign-in + tracking via Bambu's cloud MQTT broker (no Developer Mode required). |
+  | `update_in_place` | `/api/notify` accepts [`update_in_place`](#live-updating-a-notification): refresh a visible notification without tearing its overlay down. |
 
 ---
 
