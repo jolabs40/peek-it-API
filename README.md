@@ -382,11 +382,11 @@ Bucket state is per-IP and persists for the lifetime of the service. The log fil
 
 ### Payload Size Limit
 
-`/api/notify` rejects requests with a JSON body larger than **256 KiB** (default; configurable in `PeekHttpServer`):
+`/api/notify` rejects requests with a JSON body larger than **1 MiB** (`MAX_NOTIFY_PAYLOAD_BYTES` in `PeekHttpServer`):
 
 ```
 HTTP 413 Payload Too Large
-{ "error": "Payload trop volumineux (max 262144 octets)" }
+{ "error": "Payload trop volumineux (max 1048576 octets)" }
 ```
 
 This protects the parser against memory-bomb attacks. Keep templates lean — if you need lots of imagery, host it externally and reference URLs.
@@ -1868,7 +1868,7 @@ When a notification contains multiple WebView widgets:
 | Default port | 8081 (configurable) |
 | `/api/notify` rate limit (burst) | 20 requests |
 | `/api/notify` rate limit (sustained) | 10 req/s |
-| `/api/notify` payload size | 256 KiB (default) |
+| `/api/notify` payload size | 1 MiB |
 | Assist pipelines fetch timeout | 15 seconds |
 
 ### Security
@@ -1889,7 +1889,7 @@ When a notification contains multiple WebView widgets:
 | `401` | Unauthorized (missing or invalid API key) |
 | `403` | Forbidden (path traversal attempt, admin mode required) |
 | `404` | Not found (template, sound, or SVG doesn't exist) |
-| `413` | Payload too large (`/api/notify` over 256 KiB) |
+| `413` | Payload too large (`/api/notify` over 1 MiB) |
 | `429` | Rate limit exceeded (`/api/notify` token bucket empty) |
 | `500` | Internal server error |
 
