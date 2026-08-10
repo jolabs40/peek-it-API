@@ -115,6 +115,13 @@
 - [18. Limits & Constraints](#18-limits--constraints)
 - [19. Error Responses](#19-error-responses)
 - [20. Bambu Lab Integration (LAN or Cloud)](#20-bambu-lab-integration-lan-or-cloud)
+- [21. Reolink Cameras (LAN)](#21-reolink-cameras-lan)
+  - [How detection works](#how-detection-works)
+  - [Config](#reolink-config)
+  - [Cameras](#cameras)
+  - [Discovery & Identification](#discovery--identification)
+  - [State, Snapshot & Preview](#state-snapshot--preview)
+  - [Alert Card & Placeholders](#alert-card--placeholders)
 
 ---
 
@@ -1777,6 +1784,7 @@ adb shell cmd notification allow_listener net.jolabs40.peekit/net.jolabs40.peeki
   | `bambu_lan` | [Bambu Lab print tracking](#20-bambu-lab-integration-lan-or-cloud) over the printer's local MQTT broker. |
   | `bambu_cloud` | [Bambu Cloud mode](#cloud-mode-bambu-account): account sign-in + tracking via Bambu's cloud MQTT broker (no Developer Mode required). |
   | `update_in_place` | `/api/notify` accepts [`update_in_place`](#live-updating-a-notification): refresh a visible notification without tearing its overlay down. |
+  | `reolink` | [Reolink camera monitoring](#21-reolink-cameras-lan) over the cameras' local CGI API — detection alerts with no Home Assistant. |
 
 ---
 
@@ -2077,6 +2085,182 @@ curl http://<peek-it-ip>:8081/api/bambu/camera-test -H "X-API-Key: KEY"
 ```
 
 Starts the proxy and probes the stream via Media3. Response `{"ok": true, "width": 1920, "height": 1080}` or `{"ok": false, "reason": "<reason>"}` (`timeout` | `no_video` | `unreachable` | `not_configured` | `cloud_mode` — switch to LAN mode for the camera).
+
+---
+
+## 21. Reolink Cameras (LAN)
+
+Show a **camera alert on your TV the moment someone walks in front of it** — **without Home Assistant**. peek-it polls your Reolink cameras' local CGI API, and when a detection *appears*, it renders a card with a fresh snapshot, the event type and a "Live view" button. Feature-detect with `"reolink"` in [`GET /api/status`](#14-service-status) `features`.
+
+Read-only: peek-it never sends a control command (no PTZ, no settings write). Everything stays on the LAN — no cloud, no Reolink account.
+
+### How detection works
+
+The AI runs **inside the camera**, not on the TV. peek-it asks it what it currently sees:
+
+| | |
+|---|---|
+| Source | `GetEvents` (one call: AI + motion + **visitor**), falling back to `GetAiState` + `GetMdState` |
+| Events | person · vehicle · animal · motion · **visitor** (video doorbell button) |
+| Trigger | **Rising edge only** — a detection that *appears* fires a card; one that persists does not re-fire |
+| Latency | ≈ the poll interval (default **2 s**, configurable 1–30 s) |
+| Anti-spam | Per-camera hold-off (default **60 s**) |
+| Auth | `Login` → token (1 h lease), cached and renewed automatically |
+
+**Two protocols, picked automatically.** Recent firmwares answer `GetEvents`, which returns everything in one request — and is the **only** source of the `visitor` flag, i.e. someone pressing a video doorbell. Older ones refuse it (`rspCode: -9`); peek-it then remembers the refusal and falls back to `GetAiState` + `GetMdState` for that camera. *Verified: a Reolink Video Doorbell PoE supports `GetEvents`; an RLC-410-5MP does not.*
+
+Watch out for one asymmetry: under `GetEvents`, motion is reported as `md.alarm_state`, whereas standalone `GetMdState` uses `state`. Detection types the integration doesn't watch (`face`, `package`) are ignored silently.
+
+> **Why polling and not ONVIF push?** Push would cut latency to ~1 s, but requires an ONVIF event subscription the camera may not expose. Polling the CGI API works on every Reolink that has the local API enabled. The trade-off is a request every couple of seconds per camera — negligible on a LAN.
+
+**Cameras without AI still work.** Older models answer `GetAiState` with `"not support"` (`rspCode: -9`). `POST /api/reolink/probe` detects this and hands back the camera with `person:false, motion:true`, so it monitors plain motion instead — a camera is never saved watching an event type it cannot report. peek-it also remembers the refusal and stops asking for AI state on that camera, saving one request per poll. *Verified on an RLC-410-5MP (firmware v3.0.0.116).*
+
+### Reolink Config
+
+```bash
+curl http://<peek-it-ip>:8081/api/reolink/config -H "X-API-Key: KEY"
+```
+
+```json
+{
+  "enabled": true,
+  "poll_ms": 2000,
+  "cooldown_s": 60,
+  "alert_ms": 15000,
+  "urgent": true,
+  "sound": "",
+  "cameras": [
+    { "id": "95270005ABCDEF01", "uid": "95270005ABCDEF01", "ip": "192.168.1.50", "name": "Portail",
+      "model": "RLC-810A", "channel": 0, "username": "admin",
+      "has_password": true, "password_masked": "s***t",
+      "person": true, "vehicle": false, "pet": false, "motion": false,
+      "sub_stream": true, "template_id": "" }
+  ]
+}
+```
+
+```
+POST /api/reolink/config
+```
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `enabled` | bool | `false` | Start/stop monitoring |
+| `poll_ms` | int | `2000` | Poll interval, clamped to 1000–30000 |
+| `cooldown_s` | int | `60` | Per-camera hold-off after an alert (0–3600) |
+| `alert_ms` | int | `15000` | Alert card display time (3000–120000) |
+| `urgent` | bool | `true` | Send the card with `priority:"urgent"` → **bypasses DND** |
+| `sound` | string | `""` | Alert sound; `""` = TV default, `"none"` = silent |
+| `delete` | string | — | Remove a camera by `id` (also wipes its stored password) |
+| `camera` | object | — | Add/update a camera (see below) |
+| `password` | string | — | Stored encrypted (`SecurePrefs`); **written only if non-empty** — omitting it never wipes the saved one |
+
+The POST is a **partial update**: only the fields present in the body are written. Saving reloads the monitoring loop. Response: `{"status":"ok"}`.
+
+### Cameras
+
+A `camera` object carries `ip`, `username`, `channel`, the watched event types, and the stream preference:
+
+```json
+{ "camera": { "uid": "95270005ABCDEF01", "ip": "192.168.1.50", "name": "Portail",
+              "channel": 0, "username": "admin",
+              "person": true, "vehicle": true, "pet": false, "motion": false,
+              "sub_stream": true, "template_id": "" },
+  "password": "…" }
+```
+
+- **`id` is derived**, not supplied: the camera's Reolink **UID** when the firmware exposes one, else its **serial**, else `ip#channel`. Older firmwares report no `uid` at all (an RLC-410-5MP on v3.0.0.116 exposes `serial` only) — without the serial fallback those cameras would be keyed by IP address and lose their identity on the next DHCP lease. Responses carry both the derived `id` **and** the raw `uid`, so a client that reads a camera and posts it back (e.g. toggling a watched event type) can return `uid` unchanged and keep the same identity.
+- **`channel`** is `0` for a standalone camera, `0..N` for a channel behind an NVR — **one config entry per channel** you want to watch.
+- **`sub_stream`** picks the RTSP sub-stream (lighter, faster to negotiate) over the main one for the live tile.
+- `person`/`vehicle`/`pet` only fire on models whose AI supports them; `motion` fires on anything that moves (foliage, rain, headlights) — it's the fallback for non-AI models.
+- **`visitor`** is the doorbell button. `probe` turns it on automatically when the model reports it (`supports_visitor`), because on a TV that is the signal you actually want. It also outranks every other event: if someone rings while standing in front of the lens, the card says *someone rang*, not *person detected*.
+
+**Per-camera alert overrides.** An exposed gate camera and a critical entrance camera don't deserve the same behaviour, so four settings can be overridden per camera. The sentinel value means *inherit*, and it is the default — an existing config keeps behaving exactly as before.
+
+| Field | Sentinel (inherit) | Overrides |
+|---|---|---|
+| `cooldownS` / `cooldown_s` | `-1` | the global hold-off |
+| `alertMs` / `alert_ms` | `-1` | the global alert duration |
+| `urgentMode` / `urgent_mode` | `-1` | the global urgent flag — `0` forces normal, `1` forces urgent |
+| `sound` | `""` | the global sound |
+| `templateId` / `template_id` | `""` | the alert card template |
+
+Note `0` is a real value for `cooldownS` (alert on every rising edge), not an inheritance marker — that's why the sentinel is `-1`. The camera object accepts **both** the Java field names and the snake_case names the API returns, so a client can read a camera and post it straight back without renaming anything.
+
+### Discovery & Identification
+
+```
+GET /api/reolink/discover
+```
+
+Runs an **ONVIF WS-Discovery probe** plus a `/24` sweep, and returns candidate addresses:
+
+```json
+{ "addresses": [ { "ip": "192.168.1.50", "already": true }, { "ip": "192.168.1.51", "already": false } ] }
+```
+
+The sweep sends an *unauthenticated* request and recognises Reolink by its error reply — **no credentials ever go out during discovery**. Results are cached 30 s and single-flighted (a `/24` sweep is ~254 connections).
+
+Discovery only yields addresses. Name, model, UID and AI capabilities need authentication:
+
+```
+POST /api/reolink/probe
+```
+
+```json
+{ "ip": "192.168.1.50", "username": "admin", "password": "…", "channel": 0 }
+```
+
+```json
+{ "ok": true, "id": "95270005ABCDEF01", "uid": "95270005ABCDEF01", "ip": "192.168.1.50",
+  "name": "Portail", "model": "RLC-810A", "channel": 0, "person": true, "motion": false }
+```
+
+`person` comes back `true` only if the model's AI supports person detection; otherwise `motion` is set instead, so the returned object can be posted to `/api/reolink/config` as-is.
+
+On failure: `{"ok":false,"reason":"unauthorized|unreachable|not_configured"}`. Nothing is saved — feed the result into `POST /api/reolink/config` to persist it.
+
+> Credentials are accepted **in the POST body only**, never as query parameters (which would land in logs), and are never returned — only a masked form.
+
+### State, Snapshot & Preview
+
+```
+GET /api/reolink/list                 # cameras + current detection state
+GET /api/reolink/state?id=<id>        # one camera's detection state
+POST /api/reolink/test  {"id":"…"}    # {ok} or {ok:false, reason}
+POST /api/reolink/show  {"id":"…"}    # render the card on the TV now
+```
+
+```json
+{ "online": true, "visitor": false, "person": true, "vehicle": false, "pet": false, "motion": false,
+  "supports_visitor": true, "supports_person": true, "supports_vehicle": true, "supports_pet": true }
+```
+
+```
+GET /api/reolink/snapshot?id=<id>&t=<stamp>
+```
+
+Returns a **JPEG**. On an alert, the image captured at the moment of detection is served; otherwise a fresh capture is taken. The `t` parameter is the alert timestamp — it keeps the URL **stable while a card is on screen** (Glide caches by URL, so the image doesn't flicker) and **different on the next alert** (so the image is fresh).
+
+### Alert Card & Placeholders
+
+The card is rendered from the official template **`ReolinkAlert.json`** using FREE widgets (`box`, `text`, `image`, `button`). Resolution order: the camera's `template_id` → a template with id `reolink_alert` → the official file.
+
+Available **placeholders**: `{{name}}`, `{{id}}`, `{{model}}`, `{{event}}` (localized in 6 languages), `{{icon}}` (MDI icon matching the event), `{{event_color}}`, `{{time}}`, `{{snapshot}}` (local snapshot URL), plus the raw state flags `{{person}}`, `{{vehicle}}`, `{{pet}}`, `{{motion}}`, `{{online}}` and the button labels `{{live_label}}` / `{{close_label}}`.
+
+Placeholders are substituted in each element's `content`, `action`, `icon` **and colors** (`style.color`, `style.bgColor`, `style.borderColor`). That last one is what makes `{{event_color}}` work: it resolves to Carbon red on a real detection and to neutral grey when the card is opened on demand with nothing to report — otherwise a card summoned from a menu announces "no detection" in alarm red.
+
+**Card actions** — usable from a menu item or a custom template:
+
+| Action | Effect |
+|---|---|
+| `reolink:<id>` | Show the camera's card with current values |
+| `reolink:<id>:live` | Open the live RTSP video tile (⭐ **Premium** — uses the [`video`](#video) widget) |
+| `reolink:<id>:close` | Close both the card and the live tile |
+
+The **live tile** is a separate overlay carrying the RTSP stream. It auto-closes after 60 s. Its own template can be supplied under the id `reolink_live` using the `{{stream}}` placeholder; otherwise a default tile is built. RTSP transport is forced to TCP, which is what makes auth-protected Reolink streams negotiate correctly.
+
+> **Snapshot first, live on demand.** The alert card shows a still image because it appears instantly; an RTSP stream takes 3–4 s to negotiate. That is why the live view sits behind a button rather than firing automatically.
 
 ---
 
