@@ -14,6 +14,7 @@
 
 - [Quick Start](#quick-start)
 - [Authentication](#authentication)
+  - [Pairing](#pairing)
 - [1. Notifications](#1-notifications)
   - [Display a Notification](#display-a-notification)
   - [Delivery Response](#delivery-response)
@@ -104,7 +105,6 @@
   - [Language](#language)
   - [Home Assistant Token](#home-assistant-token)
   - [Home Assistant IP](#home-assistant-ip)
-  - [API Key Management](#api-key-management)
 - [14. Service Status](#14-service-status)
   - [Anti-kill protection](#anti-kill-protection-permissionskeepalive)
 - [15. Logs](#15-logs)
@@ -123,6 +123,10 @@
   - [Discovery & Identification](#discovery--identification)
   - [State, Snapshot & Preview](#state-snapshot--preview)
   - [Alert Card & Placeholders](#alert-card--placeholders)
+- [22. Claude: Card Assistant and MCP Server](#22-claude-card-assistant-and-mcp-server)
+  - [Connect your Claude](#connect-your-claude)
+  - [Card Assistant](#card-assistant)
+  - [MCP Server](#mcp-server)
 
 ---
 
@@ -157,11 +161,11 @@ That's it. You just pushed pixels to a TV from a terminal. Feel the power.
 
 ## Authentication
 
-peek-it uses a simple API key mechanism. An API key is auto-generated on first launch and can be changed via the Designer or the API.
+Every client has **its own API key**, obtained by [pairing](#pairing) and sent with each request. Keys are listed on the TV (Settings > Service) and revoked there one by one. As long as no device is paired, the TV refuses everything but the public endpoints (`403`).
 
 | Header | Value |
 |--------|-------|
-| `X-API-Key` | Your API key string |
+| `X-API-Key` | The key of this client |
 
 **Public endpoints** (no authentication required):
 
@@ -172,18 +176,36 @@ peek-it uses a simple API key mechanism. An API key is auto-generated on first l
 | `GET /favicon.png` | Service favicon |
 | `GET /api/status` | Service status |
 | `GET /api` | Endpoint list |
+| `POST /api/pair` | [Pairing](#pairing) |
 | `GET /api/config/language` | Language preference |
 | `GET /locales/{lang}.json` | Locale files |
 | `GET /api/fonts/mdi.ttf` | Material Design Icons font |
-| `GET /api/ha/entity` | HA entity widget |
-| `GET /api/ha/entity-info` | HA entity info (JSON) |
-| `GET /api/ha/chart` | HA chart widget |
-| `GET /api/ha/history` | HA entity history |
-| `GET /api/camera/snapshot` | Camera snapshot |
 
 All other endpoints require the `X-API-Key` header.
 
 **CORS:** The server reflects the `Origin` header from the request (no wildcard `*`).
+
+### Pairing
+
+On the TV, open **Settings > Service > Pair a device**: a 6-digit code appears, valid for 5 minutes and usable once. Exchange it for a key:
+
+```
+POST /api/pair
+```
+
+```json
+{ "code": "123456", "name": "My script" }
+```
+
+`name` is what the TV lists (default: the client's IP address).
+
+```json
+{ "status": "ok", "api_key": "…", "device_id": "…" }
+```
+
+The key is returned **this once**: store it. Errors: `403` `pairing_inactive` (no code on screen), `401` `invalid_code` (`locked: true` after 5 wrong codes), `429` (too many attempts).
+
+`POST /api/pair/revoke-self` revokes the key that signs the request, for a clean disconnection.
 
 ---
 
@@ -384,6 +406,7 @@ curl -X POST "http://TV_IP:8081/api/render?crop=1&background=%23202020" \
 | `background` | `transparent` | Under the card: `transparent` (PNG with alpha), `#RRGGBB` or `#AARRGGBB`; the `#` is optional (write `%23` in a URL) |
 | `wait` | `3000` | Maximum wait for `image` widgets to load, in ms (0–10000) |
 | `focus` | `1` | Draw the element that takes the focus on display (`directFocus`, else the first `focusable`) in its focused state |
+| `pictures` | `1` | `0` = a gray frame takes the place of `image` and `circle` widgets loaded from an address (icons are still drawn). Comes with the `ai_card` flag |
 | `format` | `png` | `png` = the image; `json` = the description below, with the PNG in base64 (`image`) |
 
 **PNG response** — `200 image/png`, `Cache-Control: no-store`, with headers describing the image:
@@ -396,6 +419,7 @@ curl -X POST "http://TV_IP:8081/api/render?crop=1&background=%23202020" \
 | `X-Render-Framed` | `6:video` | Elements replaced by a frame (`index:type`, comma-separated) |
 | `X-Render-Skipped` | `9:confetti` | Elements left out |
 | `X-Render-Images` | `1/0` | Image widgets: total / still loading when the wait ran out |
+| `X-Render-Overflow` | `2:text` | Elements whose text does not fit: cut off, or broken in the middle of a word. Comes with the `ai_card` flag |
 
 **JSON response** (`format=json`):
 
@@ -408,9 +432,12 @@ curl -X POST "http://TV_IP:8081/api/render?crop=1&background=%23202020" \
   "framed": [ { "index": 6, "type": "video" } ],
   "skipped": [ { "index": 9, "type": "confetti" } ],
   "images": { "total": 1, "pending": 0 },
+  "overflow": [ { "index": 2, "type": "text", "lines": 3, "height": 54, "needed_height": 163, "clipped": true, "broken_word": false } ],
   "image": "iVBORw0KGgo..."
 }
 ```
+
+`overflow` is measured on the TV's own layout, with its fonts and density: `height` is the height of the element and `needed_height` the one its text would need, in screen pixels.
 
 **Not rendered as-is:**
 - `video`, `webview` (Home Assistant entity and chart widgets included) and `svg`: their content needs a window or a decoder, so a gray frame naming the type takes their place.
@@ -629,6 +656,8 @@ An interactive, focusable widget. Automatically receives focus styling and respo
 
 When pressed, sends `{"action": "do_something"}` to the `callback_url`.
 
+While selected, the button takes the background `focusBgColor` and an outline in `focusColor`; its text keeps `color`. **Always give `focusBgColor`**: without it, the background becomes transparent as soon as the button is selected.
+
 ### menu
 
 A full TV sidebar / overlay menu with D-pad navigation. See [Menu Widget](#12-menu-widget-tv-overlay) for details.
@@ -774,8 +803,8 @@ For interactive widgets (buttons, focusable elements):
 |----------|------|---------|-------------|
 | `focusable` | boolean | `false` | Can receive D-pad focus |
 | `directFocus` | boolean | `false` | Grab focus immediately on display |
-| `focusColor` | string | `"#FFFFFF"` | Text color when focused |
-| `focusBgColor` | string | `"#00000000"` | Background color when focused |
+| `focusColor` | string | `"#FFFFFF"` | Color of the outline (6 px) drawn around the element when focused. The text keeps `color` |
+| `focusBgColor` | string | `"#00000000"` | Background color when focused. Absent = transparent, whatever `bgColor` is |
 
 ### Shadows
 
@@ -1775,37 +1804,6 @@ POST /api/config/ha-ip
 
 Accepts `host` or `host:port` (default port **8123** when omitted). An empty string clears it. Anything that isn't a valid `host[:port]` → `400`.
 
-### API Key Management
-
-**Get:**
-```
-GET /api/config/apikey
-```
-
-```json
-{ "key": "exists", "masked": "abc***xyz" }
-```
-
-**Reveal full key:**
-```
-GET /api/config/apikey?reveal=true
-```
-
-```json
-{ "key": "exists", "masked": "abc***xyz", "full": "abc123def456xyz" }
-```
-
-Requires authentication.
-
-**Set new key:**
-```
-POST /api/config/apikey
-```
-
-```json
-{ "key": "my_new_api_key" }
-```
-
 ---
 
 ## 14. Service Status
@@ -1820,7 +1818,7 @@ GET /api/status
 {
   "status": "online",
   "version": "v10.9",
-  "features": ["template_write", "bambu_lan", "bambu_cloud", "update_in_place", "reolink", "render"],
+  "features": ["template_write", "bambu_lan", "bambu_cloud", "update_in_place", "reolink", "render", "ai_card", "mcp"],
   "device_name": "SHIELD Android TV",
   "api_key_required": true,
   "api_key_valid": true,
@@ -1863,6 +1861,8 @@ adb shell cmd notification allow_listener net.jolabs40.peekit/net.jolabs40.peeki
   | `update_in_place` | `/api/notify` accepts [`update_in_place`](#live-updating-a-notification): refresh a visible notification without tearing its overlay down. |
   | `reolink` | [Reolink camera monitoring](#21-reolink-cameras-lan) over the cameras' local CGI API — detection alerts with no Home Assistant. |
   | `render` | [`POST /api/render`](#render-to-an-image): render a card to a PNG image without displaying it. Same version: lines take their color from `bgColor`, bar and gauge tracks default to `#393939`, an absent gauge `size` scales with the gauge, shadows follow the drawn pixels of elements without a background. |
+  | `ai_card` | [Card assistant](#card-assistant): the user's own Claude designs and changes cards (`/api/ai/*`). Same version: `pictures` and `overflow` on [`/api/render`](#render-to-an-image). |
+  | `mcp` | [MCP server](#mcp-server) on `POST /mcp`: design, show and save cards from Claude Desktop, Claude Code or any MCP client. |
 
 ---
 
@@ -1957,6 +1957,8 @@ When a notification contains multiple WebView widgets:
 | `/api/notify` payload size | 1 MiB |
 | `/api/render` payload size | 1 MiB |
 | `/api/render` concurrency | 1 render at a time (`429 busy` after 10 s) |
+| `/api/ai/card` request length | 4,000 characters |
+| `/api/ai/card` concurrency | 1 card at a time (`409 busy`) |
 | Assist pipelines fetch timeout | 15 seconds |
 
 ### Security
@@ -1964,7 +1966,7 @@ When a notification contains multiple WebView widgets:
 - **Path traversal protection** on all file operations (templates, sounds, SVGs)
 - **WebView permissions denied** (camera, mic, location)
 - **CORS:** Reflected origin (not wildcard)
-- **API key** required for all write operations
+- **API key** required for everything but the [public endpoints](#authentication), one key per client
 
 ---
 
@@ -1975,8 +1977,9 @@ When a notification contains multiple WebView widgets:
 | `200` | Success |
 | `400` | Bad request (missing fields, invalid JSON) |
 | `401` | Unauthorized (missing or invalid API key) |
-| `403` | Forbidden (path traversal attempt, admin mode required) |
+| `403` | Forbidden (no device paired yet, path traversal attempt, admin mode required) |
 | `404` | Not found (template, sound, or SVG doesn't exist) |
+| `409` | `/api/ai/card` is already working on a card |
 | `413` | Payload too large (`/api/notify` over 1 MiB) |
 | `429` | Rate limit exceeded (`/api/notify` token bucket empty), or another `/api/render` in progress |
 | `500` | Internal server error |
@@ -2342,6 +2345,108 @@ Placeholders are substituted in each element's `content`, `action`, `icon` **and
 The **live tile** is a separate overlay carrying the RTSP stream. It auto-closes after 60 s. Its own template can be supplied under the id `reolink_live` using the `{{stream}}` placeholder; otherwise a default tile is built. RTSP transport is forced to TCP, which is what makes auth-protected Reolink streams negotiate correctly.
 
 > **Snapshot first, live on demand.** The alert card shows a still image because it appears instantly; an RTSP stream takes 3–4 s to negotiate. That is why the live view sits behind a button rather than firing automatically.
+
+---
+
+## 22. Claude: Card Assistant and MCP Server
+
+Describe a card in everyday words and let **your own Claude** design it. Claude writes the card, the TV draws it with its real engine, Claude looks at the picture and fixes what is wrong. Nothing shows in the living room and nothing is saved until you accept the result.
+
+Feature-detect with `"ai_card"` (the assistant, `/api/ai/*`) and `"mcp"` (the MCP server, `/mcp`) in [`GET /api/status`](#14-service-status) `features`.
+
+> Claude is a service by Anthropic. peek-it is not affiliated with Anthropic: every request runs on your own Claude account.
+
+### Connect your Claude
+
+In the Designer, open **Settings > Claude** and pick the way that fits your account. The steps are written there, with the links and the buttons.
+
+| Way | Account needed | How it works |
+|-----|----------------|--------------|
+| **API key** | [Claude Console](https://platform.claude.com/), separate from claude.ai, pay as you go | Everything happens in the Designer, from the request field under the screen. The TV calls the Claude API itself. |
+| **Claude Desktop** | Any Claude plan, Free included (Windows, macOS) | Download the extension your TV prepares, open it, then give Claude the 6-digit [pairing code](#pairing). Claude designs, shows and saves cards from a normal conversation. |
+| **Claude Code** | Paid plan or Console account | Type the pairing code in the Designer: it answers with the command to run once. |
+| **Copy and paste** | Any Claude plan | Copy the request the TV prepares, paste it into Claude, paste the answer back. Nothing to install. |
+
+**Sent to Claude:** your request and, when you change a card, its texts, colors, layout and picture.
+**Never sent:** addresses (cameras, pictures, web pages, devices), the passwords saved on the TV, the Home Assistant token, your photos, the pictures of your cameras. Claude sees "(hidden: …)" or a gray frame instead, and the TV puts the real value back.
+
+### Card Assistant
+
+All of these need `X-API-Key`. The API key of your Claude account is stored encrypted, accepted in a POST body only, and never returned.
+
+| Endpoint | Body | Response |
+|----------|------|----------|
+| `GET /api/ai/config` | | `{provider, has_key, key_masked, model, model_name, default_model, models[], prices_as_of, tv_address}` |
+| `POST /api/ai/config` | `{api_key?, model?}`; `"api_key": ""` forgets the key | Same as `GET` |
+| `POST /api/ai/test` | `{api_key?}`, default: the saved one | `{ok: true, models[]}` or `{ok: false, reason}`. Free of charge; does not tell whether there is credit left |
+| `POST /api/ai/card` | `{prompt, elements?, language?}` | The job, as below. `409 busy` while another one runs |
+| `GET /api/ai/card` | | The current or last job, `{"state": "idle"}` if there is none |
+| `POST /api/ai/card/cancel` | | The job |
+| `POST /api/ai/request` | `{prompt, elements?, language?}` | `{text}`: the request to paste into Claude. No key needed |
+| `POST /api/ai/answer` | `{answer, elements?}` | `{result, correction?}`: reads the answer pasted back. `correction` is a follow-up to paste in the same conversation when the TV measured a problem |
+| `GET /api/ai/extension?language=fr` | | The Claude Desktop extension (`.mcpb`), set to this TV's address |
+
+- `prompt`: what the card should show, or what to change (4,000 characters at most).
+- `elements`: the card to change, in the [widget format](#2-widget-types). Leave it out to create a card.
+- `language`: `en`, `fr`, `de`, `es`, `nl` or `pt`, used when the request itself does not tell. Default: the app's.
+
+```bash
+curl -X POST http://TV_IP:8081/api/ai/card -H "X-API-Key: YOUR_KEY" \
+  -H "Content-Type: application/json" -d '{"prompt": "The washing machine is done"}'
+
+curl http://TV_IP:8081/api/ai/card -H "X-API-Key: YOUR_KEY"   # every second, until "done"
+```
+
+```json
+{
+  "id": "4f0c…", "state": "done", "elapsed_ms": 21400, "ago_ms": 300,
+  "prompt": "The washing machine is done", "created": true,
+  "result": {
+    "summary": "A small card at the bottom right says the laundry is done.",
+    "name": "Laundry done",
+    "animationIn": "slide_left",
+    "changed": true,
+    "elements": [ { "type": "box", "style": { "…": 0 } } ],
+    "warnings": [ { "index": 2, "code": "text_cut", "label": "Cotton 40 °C" } ],
+    "image": "data:image/png;base64,…",
+    "usage": { "model": "Claude Opus 5.5", "input_tokens": 9800, "output_tokens": 1900, "cost_usd": 0.0572 }
+  }
+}
+```
+
+- `state`: `running`, `done`, `failed` or `cancelled`. While running, `step` is `thinking`, `writing`, `drawing` (the TV draws the card) or `reviewing` (Claude looks at the picture), and `written` counts the characters received. `failed` comes with `reason` and `detail`.
+- `result.elements` is a complete card: show it with [`/api/notify`](#display-a-notification) or keep it with [`POST /api/templates`](#write-a-custom-template).
+- `usage` gives the tokens and an **estimated** cost, from the prices known to the app (`prices_as_of`); your Console account is the reference.
+- `warnings` lists what is left to check (`index` = position in `elements`): `text_cut`, `word_split`, `text_too_small`, `off_screen`, `unknown_icon`, `bad_color`, `not_a_number`, `gauge_not_round`, `too_many`, `button_no_action`, `button_unreadable`, `needs_address`.
+- `reason`: `no_key`, `invalid_key_format`, `unauthorized`, `forbidden`, `workspace_required`, `no_credit`, `spend_limit`, `rate_limited`, `overloaded`, `model_unavailable`, `refused`, `truncated`, `timeout`, `unreachable`, `tls_error`, `server_error`, `bad_request`.
+
+### MCP Server
+
+```
+POST /mcp
+```
+
+The TV is itself an [MCP](https://modelcontextprotocol.io) server (Streamable HTTP, stateless, plain JSON responses), usable by any MCP client **on the same network**. Protocol revisions: `2026-07-28`, and `2025-11-25`, `2025-06-18`, `2025-03-26` through `initialize`.
+
+Authentication: a [device key](#pairing) in `X-API-Key`, or in `Authorization: Bearer` for clients that only know that one.
+
+```bash
+claude mcp add --transport http --scope user peek-it http://TV_IP:8081/mcp --header "X-API-Key: YOUR_KEY"
+```
+
+| Tool | What it does | On the TV |
+|------|--------------|-----------|
+| `tv_status` | Name, version, screen, features | nothing |
+| `design_guide` | How to design a card for this screen | nothing |
+| `render_card` | Draws a card as a PNG and reports what does not fit | nothing |
+| `show_card` | Shows a card on top of the programme | visible in the room |
+| `close_card` | Removes it | |
+| `list_templates`, `get_template` | The TV's templates | nothing |
+| `save_template`, `delete_template` | Keeps or deletes a custom template | changes the templates |
+
+`get_template` replaces the addresses of cameras, pictures, web pages and devices with a reference (`hidden:…`). Leave it in the element: the TV puts the real address back when it shows or saves the card.
+
+> **Custom connectors of claude.ai do not work here**: they are called from Anthropic's cloud, which cannot reach a TV on your home network. The Claude Desktop extension and Claude Code run on your computer, so they can.
 
 ---
 
