@@ -736,6 +736,8 @@ All positions and sizes are **percentages of the screen** (0-100).
 
 > ⚠️ **8-digit colors and the Designer.** The TV reads them as `#AARRGGBB` (Android), but the Designer, like CSS, reads `#RRGGBBAA`: the same value gives two different colors (`#E040FB22` is a pale violet in the Designer and a bright green on the TV). For a card edited in the Designer, write `#RRGGBB` and use the element's `opacity` — the official templates do.
 
+**CSS notations:** every color field also accepts `rgb(r,g,b)`, `rgba(r,g,b,a)` (`a` from 0 to 1, or a percentage) and the short `#RGB`. `rgba()` reads the same way on the TV and in the Designer. Any other notation is ignored and the property falls back to its default. App versions without the `render` flag in `features[]` only read `#RRGGBB` and `#AARRGGBB`.
+
 **Per-corner radius:** set any of `radiusTL/TR/BR/BL` to round corners independently (e.g. a speech-bubble or a one-sided card). Any corner left at `-1` uses the global `radius`. Applies to `box`/`rect`/`circle`/`button`/`text` backgrounds.
 
 ### Gradients
@@ -745,7 +747,7 @@ A widget background can be a **gradient** instead of a solid `bgColor`. Set `gra
 | Property | Type | Default | Description |
 |----------|------|---------|-------------|
 | `gradientColors` | array | *(none)* | ≥ 2 hex colors, e.g. `["#0F62FE", "#161616"]`. Replaces `bgColor` when present. |
-| `gradientType` | string | `"linear"` | `"linear"`, `"radial"`, or `"sweep"` |
+| `gradientType` | string | `"linear"` | `"linear"`, `"radial"` (from the center to the corners), or `"sweep"`. App versions up to 1.1 only show the last color of a radial gradient |
 | `gradientAngle` | integer | `0` | Linear only — rounded to the nearest 45°. `0` = left→right, `90` = bottom→top. |
 
 ```json
@@ -761,7 +763,7 @@ A widget background can be a **gradient** instead of a solid `bgColor`. Set `gra
 |----------|------|---------|-------------|
 | `size` | integer | `20` | Font size in sp |
 | `font` | string | `"Roboto"` | Font family name |
-| `weight` | string | `"normal"` | `"normal"` or `"bold"` |
+| `weight` | string | `"normal"` | `"normal"` or `"bold"` (`text` and `button`). App versions without the `render` flag in `features[]` ignore it: use `"font": "sans-serif-medium"` there |
 | `align` | string | `"center"` | `"left"`, `"center"`, or `"right"` |
 
 ### Focus States
@@ -2141,7 +2143,7 @@ curl -X POST http://<peek-it-ip>:8081/api/bambu/cloud-logout -H "X-API-Key: KEY"
 
 The live card is rendered from an official template **`BambuPrint.json`** using native FREE widgets (`gauge`, `bar`, `text`). It updates in place as the print progresses (throttled), shows a "finished" card at the end, and an urgent card on failure (overrides DND).
 
-Available **placeholders** (filled live by the tracker, not by `params`): `{{progress}}`, `{{stage}}`, `{{layer}}`, `{{total}}`, `{{eta}}`, `{{file}}`, `{{nozzle}}`, `{{bed}}`, `{{chamber}}`, plus `{{nozzle_target}}` / `{{bed_target}}`. For dual-nozzle printers (H2D/X2D): `{{nozzleL}}` (left) / `{{nozzleR}}` (right) and `{{nozzles}}` — a ready-made line formatted by the **`dual_nozzle`** toggle (`Nozzle NN°C` for 1, `L NN°C / R NN°C` for 2). `{{stage}}` is **localized** to the app language (common stages translated in 6 languages; rare calibration phases fall back to a humanized label).
+Available **placeholders** (filled live by the tracker, not by `params`): `{{progress}}`, `{{stage}}`, `{{layer}}`, `{{total}}`, `{{eta}}`, `{{file}}`, `{{nozzle}}`, `{{bed}}`, `{{chamber}}`, plus `{{nozzle_target}}` / `{{bed_target}}`. For dual-nozzle printers (H2D/X2D): `{{nozzleL}}` (left) / `{{nozzleR}}` (right) and `{{nozzles}}` — a ready-made line formatted by the **`dual_nozzle`** toggle (`Nozzle NN°C` for 1, `L NN°C / R NN°C` for 2). `{{bed_label}}` and `{{chamber_label}}` hold the words “Bed” and “Chamber”. Like the word in `{{nozzles}}` and `{{stage}}`, they are **localized** to the app language (6 languages; rare calibration phases fall back to a humanized label).
 
 **Custom card:** create your own template (`POST /api/templates`) using these placeholders, then point the tracker at it with `template_id` in `/api/bambu/config`. Resolution order: configured `template_id` → a template with id `bambu_print` → official `BambuPrint.json`.
 
