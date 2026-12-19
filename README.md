@@ -1174,6 +1174,7 @@ POST /api/templates
 - **Validation:** `elements` must be non-empty (`400`); every element needs a known `type` + a `style` (`400 {"error":"invalid element","index":N}`); `left/top/width/height` are clamped to `0..100`; a body over **64 KB** → `413`.
 - **Atomic write** (temp file + rename) into the Designer's custom folder.
 - `id` is a generated UUID v4, **preserved** when you overwrite the same name.
+- Overwriting replaces the whole template, its duration, animations, sound and default values included. With `"keep_settings": true`, only the card is replaced: what the request does not give stays as it was, except the default values of keys the card no longer uses. Comes with the `mcp` flag.
 - `{{placeholders}}` in element content are auto-detected and returned as `params`.
 
 **Load** a custom template by id:
@@ -2369,7 +2370,7 @@ In the Designer, open **Settings > Claude** and pick the way that fits your acco
 | **Copy and paste** | Any Claude plan | Copy the request the TV prepares, paste it into Claude, paste the answer back. Nothing to install. |
 
 **Sent to Claude:** your request and, when you change a card, its texts, colors, layout and picture.
-**Never sent:** addresses (cameras, pictures, web pages, devices), what your buttons and menus send to your home (the code of a lock), the passwords saved on the TV, the Home Assistant token, your photos, the pictures of your cameras. Claude sees "(hidden: …)" or a gray frame instead, and the TV puts the real value back.
+**Never sent:** addresses (cameras, pictures, web pages, devices), what your buttons and menus send to your home (the code of a lock), the passwords saved on the TV, the Home Assistant token and entities, your photos, the pictures of your cameras. Claude sees "(hidden: …)" or a gray frame instead, and the TV puts the real value back.
 
 ### Card Assistant
 
@@ -2443,9 +2444,9 @@ claude mcp add --transport http --scope user peek-it http://TV_IP:8081/mcp --hea
 | `show_card` | Shows a card on top of the programme | visible in the room |
 | `close_card` | Removes it | |
 | `list_templates`, `get_template` | The TV's templates | nothing |
-| `save_template`, `delete_template` | Keeps or deletes a custom template | changes the templates |
+| `save_template`, `delete_template` | Keeps or deletes a custom template. Replacing one keeps its duration, animations, sound and default values | changes the templates |
 
-`get_template` replaces what is private with a reference (`hidden:…`): addresses of cameras, pictures, web pages and devices, targets and data of a service call, lines of a menu. Leave it as it is, in the same field: the TV puts the real value back when it draws, shows or saves the card. The order of the elements may change; a reference that leads nowhere is refused, and reading the template again gives a fresh one.
+`get_template` replaces what is private with a reference (`hidden:…`): addresses of cameras, pictures, web pages and devices, Home Assistant entities and service calls, lines of a menu. Leave it as it is, in the same field: the TV puts the real value back when it draws, shows or saves the card. The order of the elements may change; a reference that leads nowhere is refused, and reading the template again gives a fresh one.
 
 > **Custom connectors of claude.ai do not work here**: they are called from Anthropic's cloud, which cannot reach a TV on your home network. The Claude Desktop extension and Claude Code run on your computer, so they can.
 
