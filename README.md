@@ -22,6 +22,7 @@
   - [Save as Template](#save-as-template)
   - [Display from Template](#display-from-template)
   - [Parameter Substitution](#parameter-substitution)
+  - [Render to an Image](#render-to-an-image)
   - [Button Callbacks](#button-callbacks)
   - [Rate Limiting](#rate-limiting)
   - [Payload Size Limit](#payload-size-limit)
@@ -356,6 +357,70 @@ The text widget will display "Breaking News!" instead of "Default title".
 
 You can also use **double-brace placeholders** `{{key}}` inside content strings — they will be replaced by the corresponding `params` value.
 
+### Render to an Image
+
+```
+POST /api/render
+```
+
+Renders a card to a **PNG image without displaying it**. The body is exactly the `/api/notify` body — `elements`, or `template_id` + `params` — and goes through the same preparation (template resolution, `paramKey`, `{{placeholders}}`, Premium gating), then through the same widget engine as the overlay. The image is what the TV would show, even while the TV is asleep or playing protected content (where a screen capture comes back black).
+
+Built for design tools and AI assistants: generate a card, look at the image, fix it, render again — then display it with `/api/notify` or keep it with [`POST /api/templates`](#write-a-custom-template). Feature-detect with `"render"` in [`GET /api/status`](#14-service-status) `features`.
+
+```bash
+curl -X POST "http://TV_IP:8081/api/render?crop=1&background=%23202020" \
+  -H "Content-Type: application/json" -H "X-API-Key: YOUR_KEY" \
+  -d '{"template_id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890", "params": {"title": "Hello"}}' \
+  -o card.png
+```
+
+**Query parameters** (all optional):
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `crop` | `0` | `1` = only the area covered by the elements (shadows included) plus `margin`; `0` = the whole screen |
+| `margin` | `24` | Margin around the card when cropping, in screen pixels (0–400) |
+| `scale` | `1` | Output scale, 0.1–1 (`0.5` gives a 960 × 540 image of a 1080p screen) |
+| `background` | `transparent` | Under the card: `transparent` (PNG with alpha), `#RRGGBB` or `#AARRGGBB`; the `#` is optional (write `%23` in a URL) |
+| `wait` | `3000` | Maximum wait for `image` widgets to load, in ms (0–10000) |
+| `focus` | `1` | Draw the element that takes the focus on display (`directFocus`, else the first `focusable`) in its focused state |
+| `format` | `png` | `png` = the image; `json` = the description below, with the PNG in base64 (`image`) |
+
+**PNG response** — `200 image/png`, `Cache-Control: no-store`, with headers describing the image:
+
+| Header | Example | Meaning |
+|--------|---------|---------|
+| `X-Render-Area` | `1224,30,662,458` | Area of the screen shown in the image: x, y, width, height in screen pixels |
+| `X-Render-Screen` | `1920x1080` | Screen size the card was laid out on |
+| `X-Render-Scale` | `1.000` | Applied scale |
+| `X-Render-Framed` | `6:video` | Elements replaced by a frame (`index:type`, comma-separated) |
+| `X-Render-Skipped` | `9:confetti` | Elements left out |
+| `X-Render-Images` | `1/0` | Image widgets: total / still loading when the wait ran out |
+
+**JSON response** (`format=json`):
+
+```json
+{
+  "status": "ok", "format": "png", "width": 662, "height": 458,
+  "screen": { "width": 1920, "height": 1080 },
+  "area": { "x": 1224, "y": 30, "width": 662, "height": 458 },
+  "scale": 1.0,
+  "framed": [ { "index": 6, "type": "video" } ],
+  "skipped": [ { "index": 9, "type": "confetti" } ],
+  "images": { "total": 1, "pending": 0 },
+  "image": "iVBORw0KGgo..."
+}
+```
+
+**Not rendered as-is:**
+- `video`, `webview` (Home Assistant entity and chart widgets included) and `svg`: their content needs a window or a decoder, so a gray frame naming the type takes their place.
+- `confetti`: left out (full-screen animation).
+- Element animations (`style.animation`): the image shows the card at rest.
+
+Nothing appears on screen and no sound plays. One render runs at a time (drawing happens on the UI thread): a request that cannot start within 10 s gets `429 busy`.
+
+**Errors** — body `{"status": "error", "error": "..."}`: `400` `invalid json`, `empty_elements`, `premium_required` or `invalid <parameter>`; `404` `template not found`; `413` payload over 1 MiB; `429` `busy`; `503` `render failed: timeout` or `renderer unavailable`.
+
 ### Button Callbacks
 
 When a widget has an `action` field and the user presses it (via remote/D-pad), peek-it sends an HTTP POST to the `callback_url`:
@@ -527,16 +592,22 @@ Shape primitives. Use them for backgrounds, decorative elements, or layout build
 
 ### line / arrow
 
-Drawing primitives for connectors, decorative lines, or flow indicators.
+Drawing primitives for separators, decorative lines, or flow indicators. The stroke runs **horizontally through the middle of the box**, from its left edge to its right edge; an `arrow` ends with a filled head.
 
 ```json
 {
   "type": "line",
-  "style": { "left": 10, "top": 50, "width": 80, "height": 0.5, "bgColor": "#42A5F5" }
+  "style": { "left": 10, "top": 50, "width": 80, "height": 0.5, "bgColor": "#42A5F5", "borderWidth": 2 }
 }
 ```
 
-For arrows, you can use `x2`/`y2` style properties to define the endpoint.
+| Style | Description |
+|-------|-------------|
+| `bgColor` | Stroke color, as the Designer sets it. Used when present and not fully transparent. |
+| `color` | Stroke color when `bgColor` is absent, transparent or unreadable (default `#FFFFFF`). |
+| `borderWidth` | Stroke thickness in pixels (minimum 2). |
+
+> Up to the version that introduced the [`render`](#render-to-an-image) feature, the TV drew lines with `color` only, so a line colored in the Designer came out white. A payload that sets only `color` renders as before.
 
 ### button
 
@@ -594,8 +665,8 @@ A **progress bar**. The 0–100 value comes from `content` (so it accepts `{{pla
 | Field / Style | Type | Default | Description |
 |---------------|------|---------|-------------|
 | `content` | string | `""` | Value 0–100 (`"64"`, `"64%"`, or a `{{placeholder}}`). Clamped to 0–100. |
-| `style.color` | string | `"#0F62FE"` | Fill (gauge) color |
-| `style.bgColor` | string | `"#393939"` | Track color |
+| `style.color` | string | `"#FFFFFF"` | Fill color |
+| `style.bgColor` | string | `"#393939"` | Track color. Absent → `#393939`; `"#00000000"` or `"transparent"` → no track |
 | `style.radius` | integer | `0` | Rounded ends (dp) |
 | `style.borderWidth` / `borderColor` | — | — | Optional border |
 | `style.barOrientation` | string | `"horizontal"` | `"horizontal"` (fills left→right) or `"vertical"` (fills bottom→top) |
@@ -615,10 +686,10 @@ A **circular gauge** (progress arc). Same value model as `bar`: 0–100 via `con
 | Field / Style | Type | Default | Description |
 |---------------|------|---------|-------------|
 | `content` | string | `""` | Value 0–100 (placeholders supported). Clamped to 0–100. |
-| `style.color` | string | `"#0F62FE"` | Arc fill + centered text color |
-| `style.bgColor` | string | `"#393939"` | Track arc color |
-| `style.borderWidth` | integer | `0` | Ring thickness in dp (`0` = auto ≈ 12% of the smaller side) |
-| `style.size` | integer | `20` | Centered value text size (sp) |
+| `style.color` | string | `"#FFFFFF"` | Arc fill + centered text color |
+| `style.bgColor` | string | `"#393939"` | Track arc color. Absent → `#393939`; `"#00000000"` or `"transparent"` → no track |
+| `style.borderWidth` | integer | `0` | Ring thickness in **pixels** (`0` = auto ≈ 12% of the smaller side) |
+| `style.size` | integer | auto | Centered value text size in **pixels**. Absent or `0` = auto, 28% of the smaller side (recommended: it follows the gauge size) |
 | `style.gaugeShape` | string | `"ring"` | `"ring"` (full 360°, starts at top) or `"arc"` (270°, gap at the bottom) |
 | `style.gaugeShowValue` | boolean | `true` | Show `"NN%"` text in the center |
 
@@ -662,6 +733,8 @@ All positions and sizes are **percentages of the screen** (0-100).
 | `borderColor` | string | `"#00000000"` | Border color |
 
 **Alpha channel tip:** Use 2-digit hex prefix for transparency: `#CC000000` = 80% opaque black, `#00000000` = fully transparent.
+
+> ⚠️ **8-digit colors and the Designer.** The TV reads them as `#AARRGGBB` (Android), but the Designer, like CSS, reads `#RRGGBBAA`: the same value gives two different colors (`#E040FB22` is a pale violet in the Designer and a bright green on the TV). For a card edited in the Designer, write `#RRGGBB` and use the element's `opacity` — the official templates do.
 
 **Per-corner radius:** set any of `radiusTL/TR/BR/BL` to round corners independently (e.g. a speech-bubble or a one-sided card). Any corner left at `-1` uses the global `radius`. Applies to `box`/`rect`/`circle`/`button`/`text` backgrounds.
 
@@ -711,6 +784,8 @@ For interactive widgets (buttons, focusable elements):
 | `shadowBlur` | integer | `0` | Shadow blur radius (dp) |
 | `shadowOffsetX` | float | `0` | Horizontal offset (dp) |
 | `shadowOffsetY` | float | `4` | Vertical offset (dp) |
+
+The shadow follows the **shape of the background** of an element that has a visible one (fill, gradient or border): rounded rectangle, oval or hexagon. Otherwise it follows the **pixels** actually drawn — the letters of a text without background, an icon, a gauge ring, a bar, a line, an image — like CSS `filter: drop-shadow`, rotation, scale and opacity included. `video`, `webview` and `svg` keep a frame-shaped shadow.
 
 ### Animations
 
@@ -1743,7 +1818,7 @@ GET /api/status
 {
   "status": "online",
   "version": "v10.9",
-  "features": ["template_write", "bambu_lan", "bambu_cloud"],
+  "features": ["template_write", "bambu_lan", "bambu_cloud", "update_in_place", "reolink", "render"],
   "device_name": "SHIELD Android TV",
   "api_key_required": true,
   "api_key_valid": true,
@@ -1785,6 +1860,7 @@ adb shell cmd notification allow_listener net.jolabs40.peekit/net.jolabs40.peeki
   | `bambu_cloud` | [Bambu Cloud mode](#cloud-mode-bambu-account): account sign-in + tracking via Bambu's cloud MQTT broker (no Developer Mode required). |
   | `update_in_place` | `/api/notify` accepts [`update_in_place`](#live-updating-a-notification): refresh a visible notification without tearing its overlay down. |
   | `reolink` | [Reolink camera monitoring](#21-reolink-cameras-lan) over the cameras' local CGI API — detection alerts with no Home Assistant. |
+  | `render` | [`POST /api/render`](#render-to-an-image): render a card to a PNG image without displaying it. Same version: lines take their color from `bgColor`, bar and gauge tracks default to `#393939`, an absent gauge `size` scales with the gauge, shadows follow the drawn pixels of elements without a background. |
 
 ---
 
@@ -1877,6 +1953,8 @@ When a notification contains multiple WebView widgets:
 | `/api/notify` rate limit (burst) | 20 requests |
 | `/api/notify` rate limit (sustained) | 10 req/s |
 | `/api/notify` payload size | 1 MiB |
+| `/api/render` payload size | 1 MiB |
+| `/api/render` concurrency | 1 render at a time (`429 busy` after 10 s) |
 | Assist pipelines fetch timeout | 15 seconds |
 
 ### Security
@@ -1898,8 +1976,9 @@ When a notification contains multiple WebView widgets:
 | `403` | Forbidden (path traversal attempt, admin mode required) |
 | `404` | Not found (template, sound, or SVG doesn't exist) |
 | `413` | Payload too large (`/api/notify` over 1 MiB) |
-| `429` | Rate limit exceeded (`/api/notify` token bucket empty) |
+| `429` | Rate limit exceeded (`/api/notify` token bucket empty), or another `/api/render` in progress |
 | `500` | Internal server error |
+| `503` | `/api/render` could not finish (timeout, renderer unavailable) |
 
 Error response body:
 
