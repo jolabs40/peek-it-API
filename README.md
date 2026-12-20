@@ -1176,6 +1176,7 @@ POST /api/templates
 - `id` is a generated UUID v4, **preserved** when you overwrite the same name.
 - Overwriting replaces the whole template, its duration, animations, sound and default values included. With `"keep_settings": true`, only the card is replaced: what the request does not give stays as it was, except the default values of keys the card no longer uses. Comes with the `mcp` flag.
 - `{{placeholders}}` in element content are auto-detected and returned as `params`.
+- **Free version limit:** without Premium, the TV keeps up to **3** custom templates. A new one beyond that is refused with `403 {"error":"free_limit_reached","limit":3}`. Overwriting an existing template always works, and drafts are unlimited.
 
 **Load** a custom template by id:
 
@@ -1221,7 +1222,7 @@ POST /api/templates/save
 }
 ```
 
-Saving to `official` type requires [Admin Mode](#admin-mode) to be enabled.
+Returns `{"status":"saved"}`. Saving to `official` type requires [Admin Mode](#admin-mode) to be enabled. A new `custom` template counts towards the [free version limit](#write-a-custom-template).
 
 ### Delete a Template
 
@@ -1253,6 +1254,8 @@ POST /api/templates/move
 { "fromType": "draft", "toType": "custom", "name": "Finished_Layout.json" }
 ```
 
+Returns `{"status":"moved"}`. A draft moved to `custom` counts towards the [free version limit](#write-a-custom-template): if it is refused (`403 free_limit_reached`), it stays in the drafts.
+
 ### Export All (ZIP)
 
 ```
@@ -1268,6 +1271,12 @@ POST /api/templates/import-zip
 ```
 
 Multipart form upload. Templates are **merged by ID** — if a template with the same UUID exists, it's overwritten.
+
+```json
+{ "status": "imported", "count": 2, "refused": ["Third.json"], "limit": 3 }
+```
+
+`count` is the number of templates really saved. `refused` names the custom templates set aside by the [free version limit](#write-a-custom-template); it is empty otherwise, and `limit` is then absent.
 
 ---
 
@@ -1946,6 +1955,7 @@ When a notification contains multiple WebView widgets:
 | Screen position values | 0-100 (%) |
 | TTS speed range | 0.5 - 2.0 |
 | TTS pitch range | 0.5 - 2.0 |
+| Custom templates without Premium | 3 (drafts are unlimited) |
 | Menu width | Max 50% of screen |
 | Menu height | Max 95% of screen |
 | Toggle polling interval | 5 seconds |
@@ -1979,7 +1989,7 @@ When a notification contains multiple WebView widgets:
 | `200` | Success |
 | `400` | Bad request (missing fields, invalid JSON) |
 | `401` | Unauthorized (missing or invalid API key) |
-| `403` | Forbidden (no device paired yet, path traversal attempt, admin mode required) |
+| `403` | Forbidden (no device paired yet, path traversal attempt, admin mode required, [free version limit](#write-a-custom-template) reached) |
 | `404` | Not found (template, sound, or SVG doesn't exist) |
 | `409` | `/api/ai/card` is already working on a card |
 | `413` | Payload too large (`/api/notify` over 1 MiB) |
