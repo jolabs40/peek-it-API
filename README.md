@@ -1573,7 +1573,7 @@ Defaults follow the **IBM Carbon** design system.
 | `borderWidth` | integer | `1` | Border width (dp) |
 | `showShadow` | boolean | `false` | Show drop shadow |
 | `shadowElevation` | integer | `0` | Shadow elevation (dp) |
-| `sidebarWidthDp` | integer | `0` | Force the sidebar width (dp); `0` = auto. Clamped to the same bounds as auto |
+| `sidebarWidthDp` | integer | `0` | Force the sidebar width (dp), from 220 to 360; `0` = auto (see [Menu Sizing](#menu-sizing)) |
 | `items` | array | `[]` | Array of menu items |
 
 ### Menu Item Types
@@ -1638,7 +1638,7 @@ A focused item shows a **4dp vertical accent bar** (blue-60) on its left plus a 
 
 ### Menu Sizing
 
-- **Sidebar mode:** anchored to the left edge, full screen height, with a 1dp Carbon gray-80 divider on the right. Width is auto from the longest item, clamped to **[220dp, min(360dp, 22% of screen width)]**, or forced via `sidebarWidthDp` (same clamp).
+- **Sidebar mode:** anchored to the left edge, full screen height, with a 1dp Carbon gray-80 divider on the right. Its width fits the longest text of the menu and its submenus, from **220dp to 360dp**, or is forced via `sidebarWidthDp` (same bounds). On a screen narrower than 900dp, it stops at 40% of the screen. A longer label scrolls while its item is focused. App versions up to 1.1 draw every sidebar 220dp wide on a TV, whatever `sidebarWidthDp` says.
 - **Free mode:** the box uses `style.left/top/width/height` (percent of screen) with `cornerRadius` rounded corners. Allow about 51dp per item, and 63dp for the title, at the default font size.
 - Scrolls if the items exceed the available height.
 
@@ -1985,7 +1985,7 @@ When a notification contains multiple WebView widgets:
 | TTS speed range | 0.5 - 2.0 |
 | TTS pitch range | 0.5 - 2.0 |
 | Custom templates without Premium | 3 (drafts are unlimited) |
-| Sidebar menu width | 220dp to 360dp, 22% of the screen at most |
+| Sidebar menu width | 220dp to 360dp, 40% of the screen at most |
 | Toggle polling interval | 5 seconds |
 | Entry animation duration | 400ms |
 | Exit animation duration | 300ms |
