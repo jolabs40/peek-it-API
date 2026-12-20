@@ -1798,6 +1798,8 @@ POST /api/config/language
 
 Supported: `en`, `fr`, `de`, `es`, `nl`, `pt`. Both endpoints are **public** (no auth required).
 
+This is the language of the Designer: the one it takes in a browser where none was chosen yet. The TV writes it too when its own language is chosen on the TV (Settings › Preferences). Setting it here does not change the language of the TV.
+
 ### Home Assistant Token
 
 **Get (masked):**
