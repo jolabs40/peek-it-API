@@ -72,6 +72,7 @@
   - [Template Types](#template-types)
   - [List Templates](#list-templates)
   - [Load a Template](#load-a-template)
+  - [Template Versions](#template-versions)
   - [Write a Custom Template](#write-a-custom-template)
   - [Save a Template](#save-a-template)
   - [Delete a Template](#delete-a-template)
@@ -540,9 +541,11 @@ Displays an image from a URL. Loaded via Glide (supports JPEG, PNG, GIF, WebP). 
 }
 ```
 
+The picture is cut to the corners (`radius`, or one radius per corner) and the border is drawn on top of it. App versions up to 1.1 ignore both on a picture.
+
 ### circle
 
-A circular image or MDI icon. Think profile pictures, status indicators.
+A circular image or MDI icon. Think profile pictures, status indicators. App versions up to 1.1 show the picture square.
 
 ```json
 {
@@ -569,6 +572,7 @@ Plays an RTSP or HTTP video stream via ExoPlayer (Media3), composited on a **Tex
 - **RTSP:** Transport is forced to **TCP** (`setForceUseRtpTcp(true)`) — this is what makes auth-protected cameras (Reolink & co.) negotiate correctly instead of crashing on a UDP `SETUP 401`.
 - **Snapshot caching:** The last rendered frame is captured (`TextureView.getBitmap()`) and re-shown instantly on the next open while the live stream re-negotiates (~3-4 s).
 - **Crash safety:** A guard neutralises any crash whose stack crosses the Media3 RTSP package, so one misbehaving camera can't kill the overlay.
+- **Rounded corners:** `radius` applies to `video`, `webview` and `svg`, the same for the four corners, and so do the border and the focus outline. App versions up to 1.1 ignore them.
 
 ### webview
 
@@ -759,7 +763,7 @@ All positions and sizes are **percentages of the screen** (0-100).
 | `radiusTR` | integer | `-1` | Top-right corner radius (dp). `-1` = fall back to `radius` |
 | `radiusBR` | integer | `-1` | Bottom-right corner radius (dp). `-1` = fall back to `radius` |
 | `radiusBL` | integer | `-1` | Bottom-left corner radius (dp). `-1` = fall back to `radius` |
-| `borderWidth` | integer | `0` | Border width in dp |
+| `borderWidth` | integer | `0` | Border width in **pixels** |
 | `borderColor` | string | `"#00000000"` | Border color |
 
 **Alpha channel tip:** Use 2-digit hex prefix for transparency: `#CC000000` = 80% opaque black, `#00000000` = fully transparent.
@@ -768,7 +772,7 @@ All positions and sizes are **percentages of the screen** (0-100).
 
 **CSS notations:** every color field also accepts `rgb(r,g,b)`, `rgba(r,g,b,a)` (`a` from 0 to 1, or a percentage) and the short `#RGB`. `rgba()` reads the same way on the TV and in the Designer. Any other notation is ignored and the property falls back to its default. App versions without the `render` flag in `features[]` only read `#RRGGBB` and `#AARRGGBB`.
 
-**Per-corner radius:** set any of `radiusTL/TR/BR/BL` to round corners independently (e.g. a speech-bubble or a one-sided card). Any corner left at `-1` uses the global `radius`. Applies to `box`/`rect`/`circle`/`button`/`text` backgrounds.
+**Per-corner radius:** set any of `radiusTL/TR/BR/BL` to round corners independently (e.g. a speech-bubble or a one-sided card). Any corner left at `-1` uses the global `radius`. Applies to `box`/`rect`/`circle`/`button`/`text` backgrounds and to pictures (`image`).
 
 ### Gradients
 
@@ -1144,7 +1148,25 @@ The `params` array lists all parameter placeholders (`paramKey` / `actionParamKe
 GET /api/templates/load?type=custom&name=My_Notif.json
 ```
 
-Returns the raw JSON content of the template.
+Returns the raw JSON content of the template, and its [version](#template-versions) in the `X-Template-Version` header.
+
+### Template Versions
+
+The user in the Designer, Claude and Home Assistant may all rewrite the same template. So that your client does not overwrite their work, each template has a **version**: an opaque string that changes whenever its content does.
+
+| Where to read it | |
+|---|---|
+| `GET /api/templates/load` | `X-Template-Version` response header |
+| `GET /api/templates/{id}` | `version` |
+| `POST /api/templates`, `/api/templates/save`, `/api/templates/move` | `version` in the answer: the one just written |
+
+Send back the version you read as `if_version` in `POST /api/templates` or `POST /api/templates/save`. If the template has been rewritten since, nothing is saved and the answer is `409`:
+
+```json
+{ "error": "changed", "version": "<current version>" }
+```
+
+Read the template again, then decide. A template deleted in the meantime is simply written again. Without `if_version`, the template is replaced whatever its version. App versions up to 1.1 send no version and ignore `if_version`.
 
 ### Write a Custom Template
 
@@ -1168,7 +1190,7 @@ POST /api/templates
 **Response:**
 ```json
 { "status": "ok", "id": "550e8400-e29b-41d4-a716-446655440000",
-  "filename": "My Alert.json", "params": ["title"], "overwritten": false }
+  "filename": "My Alert.json", "version": "9b2f0c1e-...", "params": ["title"], "overwritten": false }
 ```
 
 - **Validation:** `elements` must be non-empty (`400`); every element needs a known `type` + a `style` (`400 {"error":"invalid element","index":N}`); `left/top/width/height` are clamped to `0..100`; a body over **64 KB** → `413`.
@@ -1176,6 +1198,7 @@ POST /api/templates
 - `id` is a generated UUID v4, **preserved** when you overwrite the same name.
 - Overwriting replaces the whole template, its duration, animations, sound and default values included. With `"keep_settings": true`, only the card is replaced: what the request does not give stays as it was, except the default values of keys the card no longer uses. Comes with the `mcp` flag.
 - `{{placeholders}}` in element content are auto-detected and returned as `params`.
+- With `"if_version"`, a template that someone else has rewritten since you read it is left alone: see [Template Versions](#template-versions).
 - **Free version limit:** without Premium, the TV keeps up to **3** custom templates. A new one beyond that is refused with `403 {"error":"free_limit_reached","limit":3}`. Overwriting an existing template always works, and drafts are unlimited.
 
 **Load** a custom template by id:
@@ -1185,7 +1208,7 @@ GET /api/templates/{id}
 ```
 
 ```json
-{ "id": "550e8400-...", "filename": "My Alert.json", "elements": [ ... ], "params": ["title"] }
+{ "id": "550e8400-...", "filename": "My Alert.json", "version": "9b2f0c1e-...", "elements": [ ... ], "params": ["title"] }
 ```
 
 Returns `404` if the id is unknown.
@@ -1222,7 +1245,11 @@ POST /api/templates/save
 }
 ```
 
-Returns `{"status":"saved"}`. Saving to `official` type requires [Admin Mode](#admin-mode) to be enabled. A new `custom` template counts towards the [free version limit](#write-a-custom-template).
+Returns `{"status":"saved","id":"unique-uuid","version":"..."}`. Saving to `official` type requires [Admin Mode](#admin-mode) to be enabled. A new `custom` template counts towards the [free version limit](#write-a-custom-template).
+
+- **Name already taken:** the template that has this `name` in this folder is overwritten. Add `"overwrite": false` to be refused instead, with `409 {"error":"exists","id":"<id of that template>"}`.
+- **One id, one custom template:** an overwritten custom template keeps its own id, so menus and automations still find it. A new one gets a fresh id if another custom template already uses the id you sent. The `id` in the answer is the one the template really carries. The id of an official template is allowed: your copy then takes its place.
+- **Rewritten by someone else:** add `"if_version"` to be refused instead of overwriting it. See [Template Versions](#template-versions).
 
 ### Delete a Template
 
@@ -1254,7 +1281,7 @@ POST /api/templates/move
 { "fromType": "draft", "toType": "custom", "name": "Finished_Layout.json" }
 ```
 
-Returns `{"status":"moved"}`. A draft moved to `custom` counts towards the [free version limit](#write-a-custom-template): if it is refused (`403 free_limit_reached`), it stays in the drafts.
+Returns `{"status":"moved","id":"unique-uuid","version":"..."}`. Names and ids follow the same rules as [Save a Template](#save-a-template): add `"overwrite": false` to be refused (`409 exists`, nothing moves) when the destination folder already has a template of this name. A draft moved to `custom` counts towards the [free version limit](#write-a-custom-template): if it is refused (`403 free_limit_reached`), it stays in the drafts.
 
 ### Export All (ZIP)
 
@@ -1270,7 +1297,7 @@ Returns a ZIP file containing all draft and custom templates.
 POST /api/templates/import-zip
 ```
 
-Multipart form upload. Templates are **merged by ID** — if a template with the same UUID exists, it's overwritten.
+Multipart form upload. Templates are **merged by ID** — if a template with the same ID exists, it's overwritten, even if it was renamed or moved since the export. A template with another ID is never overwritten: if its file name is already taken, the imported one is saved as `Name (2).json`.
 
 ```json
 { "status": "imported", "count": 2, "refused": ["Third.json"], "limit": 3 }
@@ -1555,7 +1582,7 @@ Defaults follow the **IBM Carbon** design system.
 |------|-----------|-------------|
 | `action` | Yes | Triggers a callback action on press |
 | `submenu` | Yes | Opens a nested menu (children array) |
-| `toggle` | Yes | HA entity toggle with live ON/OFF state |
+| `toggle` | Yes | HA entity toggle with live ON/OFF state (`…` while it is unknown). Pressing it switches the entity, or sends its `action` if it has one |
 | `service` | Yes | Calls an HA service directly: `POST /api/services/<domain>/<service>` |
 | `text` | No | Informational text (not interactive) |
 | `close` | Yes | Closes the menu or returns to parent |
@@ -1567,7 +1594,7 @@ Defaults follow the **IBM Carbon** design system.
 | `type` | string | One of the types above |
 | `label` | string | Display text |
 | `icon` | string | MDI icon (e.g. `mdi:lightbulb`) |
-| `action` | string | Callback action string (for `action` and `toggle`) |
+| `action` | string | Callback action string (for `action`; optional for `toggle`) |
 | `entity_id` | string | HA entity ID (for `toggle` and `service`) |
 | `service` | string | HA service in `domain.service` form (for `service`, e.g. `scene.turn_on`) |
 | `service_data` | object | Optional extra data for the `service` call |
@@ -1612,12 +1639,14 @@ A focused item shows a **4dp vertical accent bar** (blue-60) on its left plus a 
 ### Menu Sizing
 
 - **Sidebar mode:** anchored to the left edge, full screen height, with a 1dp Carbon gray-80 divider on the right. Width is auto from the longest item, clamped to **[220dp, min(360dp, 22% of screen width)]**, or forced via `sidebarWidthDp` (same clamp).
-- **Free mode:** the box uses `style.left/top/width/height` (percent of screen) with `cornerRadius` rounded corners.
+- **Free mode:** the box uses `style.left/top/width/height` (percent of screen) with `cornerRadius` rounded corners. Allow about 51dp per item, and 63dp for the title, at the default font size.
 - Scrolls if the items exceed the available height.
 
 ### Toggle Polling
 
-Toggle items poll the Home Assistant REST API every **5 seconds** to update their ON/OFF state display. The endpoint used is `GET /api/states/{entity_id}` on the HA server, authenticated with the Bearer token.
+Toggle items poll the Home Assistant REST API every **5 seconds** to update their ON/OFF state display. The endpoint used is `GET /api/states/{entity_id}` on the HA server, authenticated with the Bearer token. The address and token come from the TV's [configuration](#home-assistant-token) when the payload gives none. The state shows `…` until Home Assistant answers, and for an entity it reports as `unavailable` or `unknown`. In app version 1.1, it always stays at `…`.
+
+Pressing a toggle that has no `action` calls `homeassistant.toggle` on its `entity_id`, and its state is asked again as soon as Home Assistant has answered. App versions up to 1.1 do nothing: give the toggle an `action`, or use a `service` item, if your menu must work there too.
 
 ---
 
@@ -1883,7 +1912,7 @@ adb shell cmd notification allow_listener net.jolabs40.peekit/net.jolabs40.peeki
 GET /api/logs
 ```
 
-Returns the service debug log file content. Useful for troubleshooting notification delivery, HA connections, and sound playback issues.
+Returns the service debug log file content, 2 MB at most: the oldest lines go first. Useful for troubleshooting notification delivery, HA connections, and sound playback issues.
 
 ---
 
@@ -1902,7 +1931,7 @@ GET /locales/pt.json
 
 **Supported:** `en`, `fr`, `de`, `es`, `nl`, `pt`. The Android UI (strings.xml) ships the same six locales.
 
-Each file contains ~373 translation keys used by the Designer interface.
+Each file holds the texts of the Designer interface, one key per text; the six files have the same keys.
 
 The language preference is stored server-side and auto-detected in this order:
 1. `localStorage` (browser)
@@ -1956,8 +1985,7 @@ When a notification contains multiple WebView widgets:
 | TTS speed range | 0.5 - 2.0 |
 | TTS pitch range | 0.5 - 2.0 |
 | Custom templates without Premium | 3 (drafts are unlimited) |
-| Menu width | Max 50% of screen |
-| Menu height | Max 95% of screen |
+| Sidebar menu width | 220dp to 360dp, 22% of the screen at most |
 | Toggle polling interval | 5 seconds |
 | Entry animation duration | 400ms |
 | Exit animation duration | 300ms |
@@ -1987,11 +2015,11 @@ When a notification contains multiple WebView widgets:
 | HTTP Code | Meaning |
 |-----------|---------|
 | `200` | Success |
-| `400` | Bad request (missing fields, invalid JSON) |
+| `400` | Bad request (missing fields, invalid JSON, camera sent without its address or user) |
 | `401` | Unauthorized (missing or invalid API key) |
 | `403` | Forbidden (no device paired yet, path traversal attempt, admin mode required, [free version limit](#write-a-custom-template) reached) |
 | `404` | Not found (template, sound, or SVG doesn't exist) |
-| `409` | `/api/ai/card` is already working on a card |
+| `409` | A template already has this name (`exists`) or was rewritten since you read it ([`changed`](#template-versions)); `/api/ai/card` is already working on a card (`busy`) |
 | `413` | Payload too large (`/api/notify` over 1 MiB) |
 | `429` | Rate limit exceeded (`/api/notify` token bucket empty), or another `/api/render` in progress |
 | `500` | Internal server error |
@@ -2251,7 +2279,7 @@ POST /api/reolink/config
 | `camera` | object | — | Add/update a camera (see below) |
 | `password` | string | — | Stored encrypted (`SecurePrefs`); **written only if non-empty** — omitting it never wipes the saved one |
 
-The POST is a **partial update**: only the fields present in the body are written. Saving reloads the monitoring loop. Response: `{"status":"ok"}`.
+The POST is a **partial update**: only the fields present in the body are written. Saving reloads the monitoring loop. Response: `{"status":"ok"}`. A `camera` without an `ip`, or with an empty `username` (left out, it is `admin`), is refused with `400 {"error":"incomplete"}`, and nothing of the request is saved; app versions up to 1.1 answer `ok` without saving it.
 
 ### Cameras
 
@@ -2454,7 +2482,7 @@ claude mcp add --transport http --scope user peek-it http://TV_IP:8081/mcp --hea
 | `show_card` | Shows a card on top of the programme | visible in the room |
 | `close_card` | Removes it | |
 | `list_templates`, `get_template` | The TV's templates | nothing |
-| `save_template`, `delete_template` | Keeps or deletes a custom template. Replacing one keeps its duration, animations, sound and default values | changes the templates |
+| `save_template`, `delete_template` | Keeps or deletes a custom template. Replacing one keeps its duration, animations, sound and default values; one that was rewritten since it was read is refused | changes the templates |
 
 `get_template` replaces what is private with a reference (`hidden:…`): addresses of cameras, pictures, web pages and devices, Home Assistant entities and service calls, lines of a menu. Leave it as it is, in the same field: the TV puts the real value back when it draws, shows or saves the card. The order of the elements may change; a reference that leads nowhere is refused, and reading the template again gives a fresh one.
 
