@@ -1404,6 +1404,32 @@ GET /api/ha/entity-info?entity_id=light.salon
 }
 ```
 
+### Entity List
+
+```
+GET /api/ha/entities
+```
+
+Every Home Assistant entity, with its name and present state, without its other attributes. Feature-detect: `404` on older versions.
+
+```json
+{"ok": true, "entities": [{"entity_id": "sensor.pool", "friendly_name": "Pool", "state": "27.5", "unit_of_measurement": "°C"}]}
+```
+
+Otherwise `{"ok": false, "reason": "not_configured" | "unauthorized" | "http_<code>" | "unreachable"}`. The first call can take a few seconds on a large home.
+
+### Entity Element
+
+`ha_entity` elements, as the Designer saves them, are accepted directly in `elements` by `/api/notify`, `/api/render` and `POST /api/templates` (**Premium**: the TV shows them in a web view).
+
+```json
+{"type": "ha_entity", "haMode": "ws", "haEntityId": "sensor.pool", "haDisplay": "text", "haFontSize": 36,
+ "haTextColor": "#F4F4F4", "haAlign": "left", "haDecimals": "1",
+ "style": {"left": 5, "top": 5, "width": 20, "height": 8}}
+```
+
+`haDisplay`: `text`, `color` (icon alone) or `both`. `haAlign`: `left`, `right`, centered by default. `haDecimals`: `"0"` to `"6"` rounds a number; without it, the raw state is shown. On the `/api/ha/entity` page, these are `align` and `decimals`.
+
 ### Entity History
 
 ```
@@ -1445,6 +1471,16 @@ GET /api/ha/chart?entity_id=sensor.temperature&period=24h&chart_type=area&color=
 | `min` / `max` | — | Y-axis bounds |
 | `bg` | `#1a1a2e` | Background color |
 | `bg_opacity` | `100` | Background opacity (0-100%) |
+| `fit` | `false` | `true`: the chart takes the exact size of its frame, with scales in sp and round numbers. Otherwise it is an 800×400 drawing scaled to fit |
+| `axis_font` | `14` | Size of the scales (sp with `fit`) |
+| `y_decimals` | `1` | Smallest step of the scale: `1`, `0.1` or `0.01` |
+
+With `fit`, `bar` shows the highest value of each hour, or of each day from `7d`: right for a daily total.
+A history is read again from Home Assistant after 5 minutes; if it does not answer, the last one is shown.
+
+`GET /api/ha/chart/svg` takes the same parameters plus `w` and `h` (dp) and returns the `fit` drawing alone, as SVG.
+
+In `elements`, the Designer writes this widget as `ha_chart` (`haChartEntityId`, `haChartPeriod`, `haChartType`, `haChartColor`, `haChartFit`…), accepted directly like [`ha_entity`](#entity-element) (**Premium**).
 
 Returns an HTML page — use it as a `webview` widget content URL in your notification.
 
@@ -2409,8 +2445,8 @@ In the Designer, open **Settings > Claude** and pick the way that fits your acco
 | **Claude Code** | Paid plan or Console account | Type the pairing code in the Designer: it answers with the command to run once. |
 | **Copy and paste** | Any Claude plan | Copy the request the TV prepares, paste it into Claude, paste the answer back. Nothing to install. |
 
-**Sent to Claude:** your request and, when you change a card, its texts, colors, layout and picture.
-**Never sent:** addresses (cameras, pictures, web pages, devices), what your buttons and menus send to your home (the code of a lock), the passwords saved on the TV, the Home Assistant token and entities, your photos, the pictures of your cameras. Claude sees "(hidden: …)" or a gray frame instead, and the TV puts the real value back.
+**Sent to Claude:** your request and, when you change a card, its texts, colors, layout and picture. Also the **Home Assistant values you ticked** (Settings > Claude > Home Assistant values): their id, name and present state. When Claude shows one as a chart, its **history** is drawn in the picture of the card Claude looks at (not with copy and paste, which sends no picture).
+**Never sent:** addresses (cameras, pictures, web pages, devices), what your buttons and menus send to your home (the code of a lock), the passwords saved on the TV, the Home Assistant token, the entities you have not ticked, your photos, the pictures of your cameras. Claude sees "(hidden: …)" or a gray frame instead, and the TV puts the real value back.
 
 ### Card Assistant
 
@@ -2426,6 +2462,8 @@ All of these need `X-API-Key`. The API key of your Claude account is stored encr
 | `POST /api/ai/card/cancel` | | The job |
 | `POST /api/ai/request` | `{prompt, elements?, language?}` | `{text}`: the request to paste into Claude. No key needed |
 | `POST /api/ai/answer` | `{answer, elements?}` | `{result, correction?}`: reads the answer pasted back. `correction` is a follow-up to paste in the same conversation when the TV measured a problem |
+| `GET /api/ai/entities` | | `{ok, reason?, entities[], shared[], max}`: the [entities](#entity-list) of the home, and the ids Claude may use |
+| `POST /api/ai/entities` | `{shared: ["sensor.pool"]}`, the whole list | `{shared}`. `400 invalid_entities` or `too_many_entities` |
 | `GET /api/ai/extension?language=fr` | | The Claude Desktop extension (`.mcpb`), set to this TV's address |
 
 - `prompt`: what the card should show, or what to change (4,000 characters at most).
@@ -2459,7 +2497,7 @@ curl http://TV_IP:8081/api/ai/card -H "X-API-Key: YOUR_KEY"   # every second, un
 - `state`: `running`, `done`, `failed` or `cancelled`. While running, `step` is `thinking`, `writing`, `drawing` (the TV draws the card) or `reviewing` (Claude looks at the picture), and `written` counts the characters received. `failed` comes with `reason` and `detail`.
 - `result.elements` is a complete card: show it with [`/api/notify`](#display-a-notification) or keep it with [`POST /api/templates`](#write-a-custom-template).
 - `usage` gives the tokens and an **estimated** cost, from the prices known to the app (`prices_as_of`); your Console account is the reference.
-- `warnings` lists what is left to check (`index` = position in `elements`): `text_cut`, `word_split`, `text_too_small`, `off_screen`, `unknown_icon`, `bad_color`, `not_a_number`, `gauge_not_round`, `too_many`, `button_no_action`, `button_unreadable`, `needs_address`.
+- `warnings` lists what is left to check (`index` = position in `elements`): `text_cut`, `word_split`, `text_too_small`, `off_screen`, `unknown_icon`, `bad_color`, `not_a_number`, `gauge_not_round`, `too_many`, `button_no_action`, `button_unreadable`, `needs_address`, `unknown_entity` (a live value without a ticked entity), `live_premium` (live values need Premium; `index` is -1), `chart_too_small`, `chart_no_data` (no number over the period).
 - `reason`: `no_key`, `invalid_key_format`, `unauthorized`, `forbidden`, `workspace_required`, `no_credit`, `spend_limit`, `rate_limited`, `overloaded`, `model_unavailable`, `refused`, `truncated`, `timeout`, `unreachable`, `tls_error`, `server_error`, `bad_request`.
 
 ### MCP Server
@@ -2480,13 +2518,14 @@ claude mcp add --transport http --scope user peek-it http://TV_IP:8081/mcp --hea
 |------|--------------|-----------|
 | `tv_status` | Name, version, screen, features | nothing |
 | `design_guide` | How to design a card for this screen | nothing |
+| `list_entities` | The Home Assistant values the user ticked, to show live with `ha_entity`, or their history with `ha_chart` | nothing |
 | `render_card` | Draws a card as a PNG and reports what does not fit | nothing |
 | `show_card` | Shows a card on top of the programme | visible in the room |
 | `close_card` | Removes it | |
 | `list_templates`, `get_template` | The TV's templates | nothing |
 | `save_template`, `delete_template` | Keeps or deletes a custom template. Replacing one keeps its duration, animations, sound and default values; one that was rewritten since it was read is refused | changes the templates |
 
-`get_template` replaces what is private with a reference (`hidden:…`): addresses of cameras, pictures, web pages and devices, Home Assistant entities and service calls, lines of a menu. Leave it as it is, in the same field: the TV puts the real value back when it draws, shows or saves the card. The order of the elements may change; a reference that leads nowhere is refused, and reading the template again gives a fresh one.
+`get_template` replaces what is private with a reference (`hidden:…`): addresses of cameras, pictures, web pages and devices, Home Assistant service calls and entities the user has not ticked, lines of a menu. Leave it as it is, in the same field: the TV puts the real value back when it draws, shows or saves the card. The order of the elements may change; a reference that leads nowhere is refused, and reading the template again gives a fresh one.
 
 > **Custom connectors of claude.ai do not work here**: they are called from Anthropic's cloud, which cannot reach a TV on your home network. The Claude Desktop extension and Claude Code run on your computer, so they can.
 
